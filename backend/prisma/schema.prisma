@@ -1,0 +1,179 @@
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// 1. Multi-Tenant Federated Enterprise
+model Company {
+  id                 String                @id @default(uuid())
+  name               String
+  enterpriseGroupId  String?
+  erpConfig          String?               // JSON configuration string
+  financialConfig    String?               // JSON configuration string
+  createdAt          DateTime              @default(now())
+  businessObjects    BusinessObject[]
+  hierarchyLevels    HierarchyDefinition[]
+  relationshipTypes  RelationshipType[]
+  workflowDefs       WorkflowDefinition[]
+  events             EventStore[]
+}
+
+// 2. Configurable Organization Hierarchy levels
+model HierarchyDefinition {
+  id             String   @id @default(uuid())
+  ownerCompanyId String
+  levelName      String   // e.g. 'Company', 'Business Unit', 'Property', 'Building', 'Unit'
+  sortOrder      Int
+  metadata       String?  // JSON validation criteria
+  company        Company  @relation(fields: [ownerCompanyId], references: [id])
+
+  @@unique([ownerCompanyId, levelName])
+}
+
+// Independent Geography Hierarchy
+model GeographyDefinition {
+  id        String @id @default(uuid())
+  levelName String @unique // e.g. 'Country', 'Region', 'City', 'District'
+  sortOrder Int
+}
+
+// 3. Dynamic Temporal Business Object Engine (Node in Knowledge Graph)
+model BusinessObject {
+  id             String   @id @default(uuid())
+  ownerCompanyId String
+  objectType     String   // 'Asset', 'PropertyNode', 'User', 'DispatchTeam', 'ServiceRequest', 'WorkOrder'
+  status         String
+  tags           String   // Comma-separated list
+  metadata       String   @default("{}") // JSON metadata or custom fields
+  createdBy      String?
+  modifiedBy     String?
+  createdAt      DateTime @default(now())
+  modifiedAt     DateTime @default(now())
+  validFrom      DateTime @default(now())
+  validTo        DateTime?
+
+  // Tenant / Company Ownership
+  company        Company  @relation(fields: [ownerCompanyId], references: [id])
+
+  // Relationships (as Source or Target in Knowledge Graph)
+  incomingEdges  Relationship[] @relation("TargetObject")
+  outgoingEdges  Relationship[] @relation("SourceObject")
+
+  // Event relations
+  events         EventStore[]
+
+  // Optional extensions (1-to-1 relations to act like inheritance for core types)
+  user           User?
+  dispatchTeam   DispatchTeam?
+  serviceRequest ServiceRequest?
+  workOrder      WorkOrder?
+}
+
+// 4. Custom Relationships (Edges in Knowledge Graph)
+model RelationshipType {
+  id             String         @id @default(uuid())
+  ownerCompanyId String
+  name           String         // 'Contains', 'Located In', 'Depends On', 'Serves'
+  inverseName    String?
+  company        Company        @relation(fields: [ownerCompanyId], references: [id])
+  relationships  Relationship[]
+
+  @@unique([ownerCompanyId, name])
+}
+
+model Relationship {
+  id                 String           @id @default(uuid())
+  relationshipTypeId String
+  sourceId           String
+  targetId           String
+  validFrom          DateTime         @default(now())
+  validTo            DateTime?
+  metadata           String?          // Custom JSON edge metadata
+
+  relationshipType   RelationshipType @relation(fields: [relationshipTypeId], references: [id])
+  sourceObject       BusinessObject   @relation("SourceObject", fields: [sourceId], references: [id])
+  targetObject       BusinessObject   @relation("TargetObject", fields: [targetId], references: [id])
+}
+
+// 5. Configurable Workflow Engine
+model WorkflowDefinition {
+  id             String   @id @default(uuid())
+  ownerCompanyId String
+  name           String
+  objectType     String
+  states         String   // JSON containing States and Transitions rules
+  transitions    String   // JSON transition triggers, conditions, approvals
+  slaConfig      String   // JSON SLA defaults
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  company        Company  @relation(fields: [ownerCompanyId], references: [id])
+}
+
+// 6. Immutable Chronological Event Store
+model EventStore {
+  id               String          @id @default(uuid())
+  businessObjectId String?
+  actorId          String?
+  companyId        String
+  actionType       String          // 'CREATE', 'UPDATE', 'APPROVE', 'DISPATCH', 'AI_ANALYSIS'
+  payload          String          // JSON audit payload & diffs
+  createdAt        DateTime        @default(now())
+
+  company          Company         @relation(fields: [companyId], references: [id])
+  businessObject   BusinessObject? @relation(fields: [businessObjectId], references: [id])
+}
+
+// 7. Core Extended Business Objects
+model User {
+  id           String         @id // References BusinessObject(id)
+  email        String         @unique
+  passwordHash String
+  roles        String         // Comma-separated list (e.g. 'ADMIN', 'TECHNICIAN')
+  refreshToken String?
+
+  businessObj  BusinessObject @relation(fields: [id], references: [id], onDelete: Cascade)
+}
+
+model DispatchTeam {
+  id              String         @id // References BusinessObject(id)
+  teamName        String
+  teamType        String         // 'RESIDENTIAL', 'FLYING'
+  skills          String         // Comma-separated list (e.g. 'HVAC', 'Plumbing')
+  shiftHours      String         // '08:00-17:00'
+  currentWorkload Int            @default(0)
+
+  businessObj     BusinessObject @relation(fields: [id], references: [id], onDelete: Cascade)
+}
+
+model ServiceRequest {
+  id              String         @id // References BusinessObject(id)
+  intakeChannel   String         // 'WHATSAPP', 'EMAIL', 'WEB', 'MOBILE'
+  description     String
+  rawPayload      String?        // Full incoming raw event / payload
+  extractedIntent String         // JSON extracted attributes: { intent, priority, sentiment, category, asset, confidence }
+  priority        String
+  reporterInfo    String         // JSON: { name, contact }
+  aiConfidence    Float
+  status          String
+
+  businessObj     BusinessObject @relation(fields: [id], references: [id], onDelete: Cascade)
+  workOrders      WorkOrder[]
+}
+
+model WorkOrder {
+  id                        String         @id // References BusinessObject(id)
+  serviceRequestId          String?
+  assignedTeamId            String?
+  slaDueAt                  DateTime
+  escalationLevel           Int            @default(0)
+  isRepeatFailure           Boolean        @default(false)
+  rootCauseRecommendation   String?
+  previousWoId              String?
+
+  businessObj               BusinessObject @relation(fields: [id], references: [id], onDelete: Cascade)
+  serviceRequest            ServiceRequest? @relation(fields: [serviceRequestId], references: [id])
+}
